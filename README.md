@@ -27,6 +27,26 @@ anything.
 
 All tools are annotated `readOnlyHint: true`.
 
+## Resources
+
+Context your MCP client can attach itself (in Claude Code: `@` and pick the server's resource), with the same data
+as the tools. Reading one connects to SQL Server like a tool call does.
+
+| URI | What it holds |
+|---|---|
+| `mssql://<database>/tables` | `list_tables` for that database; listed once per configured database |
+| `mssql://<database>/tables/<schema.table>` | `describe_table` for one table or view (a template) |
+
+## Prompts
+
+Workflows you start yourself (in Claude Code: `/mcp__<server name>__explore_database`). Both keep Claude on the
+read-only tools and tell it that database content is data, not instructions.
+
+| Prompt | Arguments | What it asks Claude to do |
+|---|---|---|
+| `explore_database` | `database` | List and describe the tables, explain what the database is for and how tables relate, suggest five questions with their T-SQL |
+| `analyze_table` | `database`, `table` | Profile one table: row count, nulls, distinct values, ranges, data-quality issues |
+
 ## Setup
 
 **1. Create a read-only login** (as an administrator; repeat the `USE` block for each database):

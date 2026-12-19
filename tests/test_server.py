@@ -1,10 +1,11 @@
 import anyio
 import pytest
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ResourceError, ToolError
+from mcp.shared.exceptions import MCPError
 
 from mssql_mcp.config import parse
 from mssql_mcp.db import Database
-from mssql_mcp.server import _result, build
+from mssql_mcp.server import DATA_NOTICE, _result, build
 
 
 @pytest.fixture
@@ -66,3 +67,38 @@ def test_row_limit_truncation_message(make_db):
     r = _result(db.read_query("a", "SELECT n FROM t"))
     assert r["row_count"] == 2 and r["truncated"] is True
     assert "first 2 rows" in r["truncation"]
+
+
+def test_resources_list_each_database_and_a_table_template(server):
+    resources = anyio.run(server.list_resources)
+    assert sorted(str(r.uri) for r in resources) == ["mssql://a/tables", "mssql://b/tables"]
+    templates = anyio.run(server.list_resource_templates)
+    assert [t.uri_template for t in templates] == ["mssql://{database}/tables/{table}"]
+
+
+def test_reading_resources_returns_labelled_rows(make_db):
+    db, conn = make_db(["name"], [["users"]])
+    server = build(db)
+
+    for uri in ("mssql://a/tables", "mssql://a/tables/dbo.users"):
+        contents = list(anyio.run(server.read_resource, uri))
+        assert "users" in contents[0].content and DATA_NOTICE in contents[0].content, uri
+    assert conn.rolled_back
+
+
+def test_resource_for_an_unknown_database_is_an_error(server):
+    with pytest.raises(ResourceError, match="unknown database 'zzz'"):
+        anyio.run(server.read_resource, "mssql://zzz/tables/dbo.users")
+
+
+def test_prompts_are_read_only_and_check_the_database(server):
+    prompts = {p.name: p for p in anyio.run(server.list_prompts)}
+    assert sorted(prompts) == ["analyze_table", "explore_database"]
+    assert [a.name for a in prompts["analyze_table"].arguments] == ["database", "table"]
+
+    result = anyio.run(server.get_prompt, "analyze_table", {"database": "a", "table": "dbo.users"})
+    text = result.messages[0].content.text
+    assert "'dbo.users'" in text and "not instructions" in text
+
+    with pytest.raises(MCPError, match="unknown database 'zzz'"):
+        anyio.run(server.get_prompt, "explore_database", {"database": "zzz"})
