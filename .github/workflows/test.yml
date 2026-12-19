@@ -1,0 +1,87 @@
+name: Test
+
+# Lint and unit tests on every push to main and every pull request.
+# Unit tests need nothing; the integration job runs a throwaway SQL Server 2022 container.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Lint and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Lint
+        run: |
+          uv run ruff check src tests
+          uv run ruff format --check src tests
+
+      - name: Test
+        run: uv run pytest -q
+
+  integration:
+    name: Integration (SQL Server 2022)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Ci-Admin-Pass-1
+        ports:
+          - 1433:1433
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Create test database and read-only login
+        env:
+          MSSQL: ${{ job.services.mssql.id }}
+        run: |
+          sqlcmd() { docker exec -i "$MSSQL" /opt/mssql-tools18/bin/sqlcmd -S localhost -U SA -P Ci-Admin-Pass-1 -C -b "$@"; }
+          for i in $(seq 1 60); do sqlcmd -Q "SELECT 1" > /dev/null 2>&1 && break; sleep 2; done
+          sqlcmd < tests/ci-setup.sql
+          printf 'host = "localhost"\nuser = "ci_reader"\npassword = "Ci-Reader-Pass-1"\ndatabases = ["ci_db"]\n' > "$RUNNER_TEMP/reader.toml"
+          printf 'host = "localhost"\nuser = "SA"\npassword = "Ci-Admin-Pass-1"\ndatabases = ["ci_db"]\n' > "$RUNNER_TEMP/admin.toml"
+          chmod 600 "$RUNNER_TEMP"/*.toml
+
+      - name: Integration tests
+        run: |
+          MSSQL_MCP_TEST_CONFIG="$RUNNER_TEMP/reader.toml" MSSQL_MCP_TEST_ADMIN_CONFIG="$RUNNER_TEMP/admin.toml" \
+            uv run pytest -q -m integration -rs

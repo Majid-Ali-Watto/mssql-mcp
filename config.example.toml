@@ -1,0 +1,12 @@
+# mssql-mcp config. Copy to ~/.config/mssql-mcp/config.toml (or pass --config) and chmod 600 it.
+host = "localhost"
+port = 1433                      # default 1433
+user = "claude_ro"               # must be a read-only login: mssql-mcp refuses a database where it can write
+password_env = "MSSQL_MCP_PASSWORD"   # or: password = "..." (then keep the file mode 600)
+databases = ["app_db", "auth_db"]     # only these can be queried
+
+# Optional limits (defaults shown)
+max_rows = 200          # most rows a query returns; read_query may ask for fewer
+max_cell_chars = 2000   # longer text values are cut
+query_timeout = 30      # seconds
+login_timeout = 10      # seconds

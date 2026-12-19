@@ -1,0 +1,83 @@
+# mssql-mcp
+
+A small, read-only [MCP](https://modelcontextprotocol.io) server for Microsoft SQL Server. It lets an AI client
+(Claude Code, Claude Desktop, Cursor, VS Code...) look at your tables and run queries, and it cannot change
+anything.
+
+- **Read-only, enforced by SQL Server.** Before the first query on a database, mssql-mcp asks the server which
+  permissions its login has there. If any of them could change data or schema (INSERT, UPDATE, DELETE, EXECUTE,
+  ALTER, CREATE..., or a server administrator), that database is refused. Every query also runs in a
+  transaction that is always rolled back. It does not rely on reading the SQL text.
+- **Small answers.** Results are capped (200 rows, 2000 characters a value by default), binary values become
+  `<BLOB: N bytes>`, and large integers and decimals are sent as strings so JavaScript clients don't round them.
+- **Only the databases you list.** Anything else is refused before connecting.
+- **stdio only.** The client starts it as a child process: no port is opened, so no token is needed.
+- **No ODBC driver to install.** It uses [pymssql](https://pymssql.readthedocs.io), which bundles FreeTDS.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `list_databases` | The databases from the config |
+| `list_tables` | User tables and views with schema, type and approximate row count |
+| `describe_table` | Columns of one table: name, type, nullable, default, primary key |
+| `read_query` | Runs T-SQL and returns the first result set (`columns`, `rows`, `row_count`, `truncated`) |
+
+All tools are annotated `readOnlyHint: true`.
+
+## Setup
+
+**1. Create a read-only login** (as an administrator; repeat the `USE` block for each database):
+
+```sql
+CREATE LOGIN claude_ro WITH PASSWORD = '<strong password>', CHECK_POLICY = ON;
+GO
+USE [app_db];
+CREATE USER claude_ro FOR LOGIN claude_ro;
+ALTER ROLE db_datareader ADD MEMBER claude_ro;
+GO
+```
+
+**2. Write the config** from [config.example.toml](config.example.toml) to `~/.config/mssql-mcp/config.toml`
+and `chmod 600` it. Use `password_env` to keep the password out of the file.
+
+**3. Add it to your client.** Needs [uv](https://docs.astral.sh/uv/) and Python 3.12+.
+
+```sh
+# Claude Code, from a clone of this repo
+claude mcp add --scope user mssql -- uv run --directory /path/to/mssql-mcp mssql-mcp --config ~/.config/mssql-mcp/config.toml
+
+# or straight from GitHub
+claude mcp add --scope user mssql -- uvx --from git+https://github.com/Majid-Ali-Watto/mssql-mcp mssql-mcp --config ~/.config/mssql-mcp/config.toml
+```
+
+Other clients take the same command in their JSON config (`"command": "uvx", "args": [...]`). With
+`password_env`, pass the variable too (`claude mcp add -e MSSQL_MCP_PASSWORD=... ...`).
+
+## Development
+
+```sh
+uv sync
+uv run ruff check src tests && uv run ruff format --check src tests
+uv run pytest -q                       # unit tests, no server needed
+MSSQL_MCP_TEST_CONFIG=~/.config/mssql-mcp/config.toml uv run pytest -q -m integration
+```
+
+The integration tests need a config whose login is read-only, and optionally `MSSQL_MCP_TEST_ADMIN_CONFIG` for
+a login that can write (it must be refused). CI runs them against a SQL Server 2022 container
+([tests/ci-setup.sql](tests/ci-setup.sql)).
+
+## Limits
+
+- The permission check covers server roles, database-level permissions and grants on single objects or schemas
+  to the login's user and its roles. Keep the login to `db_datareader` anyway: it is the real boundary.
+- Each call opens its own connection; this is meant for development databases and ad-hoc reads, not heavy load.
+- Only the first result set of a batch is returned.
+
+## Author
+
+Majid Ali: [majidev.netlify.app](https://majidev.netlify.app/) · [GitHub](https://github.com/Majid-Ali-Watto)
+
+## License
+
+[MIT](LICENSE)

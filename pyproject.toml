@@ -1,0 +1,39 @@
+[project]
+name = "mssql-mcp"
+version = "0.1.0"
+description = "A read-only MCP server for Microsoft SQL Server: list databases and tables, describe tables and run read-only queries."
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Majid Ali", email = "majidaliqau@gmail.com" }]
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=2.4,<3",
+    "pymssql>=2.3",
+]
+
+[project.urls]
+Homepage = "https://github.com/Majid-Ali-Watto/mssql-mcp"
+Issues = "https://github.com/Majid-Ali-Watto/mssql-mcp/issues"
+Author = "https://majidev.netlify.app/"
+
+[project.scripts]
+mssql-mcp = "mssql_mcp.__main__:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "RUF"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["integration: needs a running SQL Server (set MSSQL_MCP_TEST_CONFIG)"]
