@@ -1,11 +1,12 @@
 import datetime as dt
 import decimal
+import json
 import uuid
 
 import pytest
 
 from mssql_mcp.config import parse
-from mssql_mcp.db import Database, DbError, to_json, write_permissions
+from mssql_mcp.db import Database, DbError, to_json, within_budget, write_permissions
 
 
 @pytest.mark.parametrize(
@@ -57,3 +58,50 @@ def test_query_arguments_are_checked():
         db.read_query("a", "  ")
     with pytest.raises(DbError, match="max_rows must be from 1 to 10"):
         db.read_query("a", "SELECT 1", max_rows=11)
+
+
+def test_budget_stops_rows_and_reports_it(make_db):
+    db, conn = make_db(["v"], [["x" * 300] for _ in range(10)], max_result_bytes=1000)
+    r = db.read_query("a", "SELECT v FROM t")
+    # column header (~5 bytes) plus rows of ~303 bytes each: three fit in 1000 bytes
+    assert len(r.rows) == 3
+    assert r.truncated and r.stopped_by == "max_result_bytes"
+    assert len(json.dumps(r.rows)) <= 1000
+    assert conn.rolled_back and conn.closed
+
+
+def test_first_row_is_kept_even_over_budget(make_db):
+    db, _ = make_db(["a", "b", "c"], [["y" * 1999, "y" * 1999, "y" * 1999] for _ in range(3)], max_result_bytes=1000)
+    r = db.read_query("a", "SELECT * FROM t")
+    assert len(r.rows) == 1
+    assert r.truncated and r.stopped_by == "max_result_bytes"
+
+
+def test_row_limit_is_reported_as_max_rows(make_db):
+    db, _ = make_db(["n"], [[i] for i in range(5)], max_rows=2)
+    r = db.read_query("a", "SELECT n FROM t")
+    assert r.rows == [[0], [1]]
+    assert r.truncated and r.stopped_by == "max_rows"
+
+
+def test_small_result_is_not_truncated(make_db):
+    db, _ = make_db(["n"], [[1], [2], [3]])
+    r = db.read_query("a", "SELECT n FROM t")
+    assert r.rows == [[1], [2], [3]]
+    assert not r.truncated and r.stopped_by is None
+
+
+def test_budget_counts_column_names(make_db):
+    wide = [f"column_{i:04d}" for i in range(400)]  # ~5.6 KB of header alone
+    db, _ = make_db(wide, [[1] * 400 for _ in range(3)], max_result_bytes=1000)
+    r = db.read_query("a", "SELECT * FROM t")
+    assert len(r.rows) == 1
+    assert r.stopped_by == "max_result_bytes"
+
+
+def test_within_budget_keeps_rows_in_order():
+    rows = [["a" * 10], ["b" * 10], ["c" * 10]]
+    kept, dropped = within_budget(["v"], rows, 10_000)
+    assert kept == rows and not dropped
+    kept, dropped = within_budget(["v"], rows, 30)
+    assert kept == rows[:1] and dropped

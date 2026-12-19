@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import decimal
+import json
 import threading
 import uuid
 from dataclasses import dataclass
@@ -63,6 +64,28 @@ class QueryResult:
     columns: list[str]
     rows: list[list[Any]]
     truncated: bool
+    # Why rows were left out: "max_rows" (row limit) or "max_result_bytes" (size budget). None if nothing was left out.
+    stopped_by: str | None = None
+
+
+def within_budget(columns: list[str], rows: list[list[Any]], budget: int) -> tuple[list[list[Any]], bool]:
+    """Keep rows, in order, while their JSON size (with the column names) stays within `budget` bytes.
+
+    The first row is always kept so the caller gets at least one row. Returns (kept rows, whether any were dropped).
+    """
+    used = _json_size(columns)
+    kept: list[list[Any]] = []
+    for row in rows:
+        size = _json_size(row) + 1  # the comma between rows
+        if kept and used + size > budget:
+            return kept, True
+        kept.append(row)
+        used += size
+    return kept, False
+
+
+def _json_size(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
 
 
 class Database:
@@ -141,7 +164,12 @@ class Database:
             except pymssql.Error as e:
                 raise DbError(_message(e)) from e
             rows = [[to_json(v, self.config.max_cell_chars) for v in row] for row in fetched[:limit]]
-            return QueryResult(columns=columns, rows=rows, truncated=len(fetched) > limit)
+            rows, over_budget = within_budget(columns, rows, self.config.max_result_bytes)
+            if over_budget:
+                return QueryResult(columns, rows, truncated=True, stopped_by="max_result_bytes")
+            if len(fetched) > limit:
+                return QueryResult(columns, rows, truncated=True, stopped_by="max_rows")
+            return QueryResult(columns=columns, rows=rows, truncated=False)
         finally:
             try:
                 conn.rollback()  # never commit anything

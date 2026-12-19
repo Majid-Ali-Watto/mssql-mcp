@@ -25,6 +25,7 @@ class Config:
     databases: tuple[str, ...]
     max_rows: int = 200
     max_cell_chars: int = 2000
+    max_result_bytes: int = 100_000
     query_timeout: int = 30
     login_timeout: int = 10
 
@@ -47,7 +48,7 @@ def parse(raw: dict, env: dict[str, str] | None = None) -> Config:
     env = os.environ if env is None else env
     known = {
         "host", "port", "user", "password", "password_env", "databases",
-        "max_rows", "max_cell_chars", "query_timeout", "login_timeout",
+        "max_rows", "max_cell_chars", "max_result_bytes", "query_timeout", "login_timeout",
     }  # fmt: skip
     unknown = sorted(set(raw) - known)
     if unknown:
@@ -77,6 +78,7 @@ def parse(raw: dict, env: dict[str, str] | None = None) -> Config:
         databases=tuple(databases),
         max_rows=_int(raw, "max_rows", 200, 1, 10_000),
         max_cell_chars=_int(raw, "max_cell_chars", 2000, 20, 1_000_000),
+        max_result_bytes=_int(raw, "max_result_bytes", 100_000, 1_000, 10_000_000),
         query_timeout=_int(raw, "query_timeout", 30, 1, 3600),
         login_timeout=_int(raw, "login_timeout", 10, 1, 300),
     )

@@ -8,8 +8,10 @@ anything.
   permissions its login has there. If any of them could change data or schema (INSERT, UPDATE, DELETE, EXECUTE,
   ALTER, CREATE..., or a server administrator), that database is refused. Every query also runs in a
   transaction that is always rolled back. It does not rely on reading the SQL text.
-- **Small answers.** Results are capped (200 rows, 2000 characters a value by default), binary values become
-  `<BLOB: N bytes>`, and large integers and decimals are sent as strings so JavaScript clients don't round them.
+- **Small answers.** Results are capped (200 rows, 2000 characters a value, and about 100 KB of JSON per call by
+  default), binary values become `<BLOB: N bytes>`, and large integers and decimals are sent as strings so
+  JavaScript clients don't round them.
+- **Labelled as data.** Results carry a `notice` saying that values are database data, not instructions.
 - **Only the databases you list.** Anything else is refused before connecting.
 - **stdio only.** The client starts it as a child process: no port is opened, so no token is needed.
 - **No ODBC driver to install.** It uses [pymssql](https://pymssql.readthedocs.io), which bundles FreeTDS.
@@ -21,7 +23,7 @@ anything.
 | `list_databases` | The databases from the config |
 | `list_tables` | User tables and views with schema, type and approximate row count |
 | `describe_table` | Columns of one table: name, type, nullable, default, primary key |
-| `read_query` | Runs T-SQL and returns the first result set (`columns`, `rows`, `row_count`, `truncated`) |
+| `read_query` | Runs T-SQL and returns the first result set (`columns`, `rows`, `row_count`, `notice`, and `truncated` with a `truncation` message when rows were left out) |
 
 All tools are annotated `readOnlyHint: true`.
 

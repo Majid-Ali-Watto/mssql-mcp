@@ -10,7 +10,13 @@ BASE = {"host": "localhost", "user": "reader", "password": "pw", "databases": ["
 
 def test_defaults():
     c = parse(BASE)
-    assert (c.port, c.max_rows, c.query_timeout, c.databases) == (1433, 200, 30, ("a", "b"))
+    assert (c.port, c.max_rows, c.max_result_bytes, c.query_timeout, c.databases) == (
+        1433,
+        200,
+        100_000,
+        30,
+        ("a", "b"),
+    )
 
 
 def test_password_from_env():
@@ -28,6 +34,8 @@ def test_password_from_env():
         ({"databases": ["a", "a"]}, "duplicates"),
         ({"port": 0}, "port"),
         ({"max_rows": True}, "max_rows"),
+        ({"max_result_bytes": 999}, "max_result_bytes"),
+        ({"max_result_bytes": 10_000_001}, "max_result_bytes"),
         ({"host": " "}, "host"),
         ({"hots": "x"}, "unknown keys: hots"),
     ],
