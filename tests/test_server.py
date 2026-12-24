@@ -6,6 +6,7 @@ from mcp.shared.exceptions import MCPError
 from mssql_mcp.config import parse
 from mssql_mcp.db import Database
 from mssql_mcp.server import DATA_NOTICE, _result, build
+from mssql_mcp.settings import TOOLS, save
 
 
 @pytest.fixture
@@ -13,10 +14,35 @@ def server():
     return build(Database(parse({"host": "h", "user": "u", "password": "p", "databases": ["a", "b"]})))
 
 
-def test_tools_are_read_only(server):
+def test_tool_annotations(server):
     tools = anyio.run(server.list_tools)
-    assert sorted(t.name for t in tools) == ["describe_table", "list_databases", "list_tables", "read_query"]
-    assert all(t.annotations.read_only_hint and not t.annotations.open_world_hint for t in tools)
+    assert sorted(t.name for t in tools) == sorted(TOOLS)
+    for t in tools:
+        assert t.annotations.read_only_hint == TOOLS[t.name][0] and not t.annotations.open_world_hint, t.name
+
+
+def test_write_tools_are_off_by_default(server):
+    args = {"database": "a", "table": "t", "where": {"id": 1}}
+    with pytest.raises(ToolError, match="delete_rows is turned off"):
+        anyio.run(server.call_tool, "delete_rows", args)
+
+
+def test_settings_apply_without_restart(make_db, tmp_path):
+    db, _ = make_db(["n"], [[1]])
+    path = tmp_path / "c.settings.json"
+    server = build(db, path)
+    args = {"database": "a", "sql": "SELECT 1"}
+
+    anyio.run(server.call_tool, "read_query", args)
+    save(path, set())
+    with pytest.raises(ToolError, match="turned off"):
+        anyio.run(server.call_tool, "read_query", args)
+    with pytest.raises(ResourceError, match="turned off"):
+        anyio.run(server.read_resource, "mssql://a/tables")
+
+    save(path, {"delete_rows"})
+    with pytest.raises(ToolError, match="no write login"):
+        anyio.run(server.call_tool, "delete_rows", {"database": "a", "table": "t", "where": {"id": 1}})
 
 
 def test_list_databases(server):

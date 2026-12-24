@@ -92,9 +92,11 @@ jobs:
           sqlcmd < tests/ci-setup.sql
           printf 'host = "localhost"\nuser = "ci_reader"\npassword = "Ci-Reader-Pass-1"\ndatabases = ["ci_db"]\n' > "$RUNNER_TEMP/reader.toml"
           printf 'host = "localhost"\nuser = "SA"\npassword = "Ci-Admin-Pass-1"\ndatabases = ["ci_db"]\n' > "$RUNNER_TEMP/admin.toml"
+          { cat "$RUNNER_TEMP/reader.toml"; printf 'write_user = "ci_writer"\nwrite_password = "Ci-Writer-Pass-1"\n'; } > "$RUNNER_TEMP/writer.toml"
           chmod 600 "$RUNNER_TEMP"/*.toml
 
       - name: Integration tests
         run: |
           MSSQL_MCP_TEST_CONFIG="$RUNNER_TEMP/reader.toml" MSSQL_MCP_TEST_ADMIN_CONFIG="$RUNNER_TEMP/admin.toml" \
+          MSSQL_MCP_TEST_WRITE_CONFIG="$RUNNER_TEMP/writer.toml" \
             uv run pytest -q -m integration -rs

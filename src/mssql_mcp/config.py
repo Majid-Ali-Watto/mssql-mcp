@@ -28,6 +28,9 @@ class Config:
     max_result_bytes: int = 100_000
     query_timeout: int = 30
     login_timeout: int = 10
+    write_user: str | None = None
+    write_password: str | None = None
+    max_write_rows: int = 100
 
 
 def _int(raw: dict, key: str, default: int, low: int, high: int) -> int:
@@ -44,25 +47,34 @@ def _str(raw: dict, key: str) -> str:
     return value
 
 
+def _password(raw: dict, key: str, env: dict[str, str]) -> str:
+    env_key = f"{key}_env"
+    if (key in raw) == (env_key in raw):
+        raise ConfigError(f"set exactly one of '{key}' or '{env_key}'")
+    if key in raw:
+        return _str(raw, key)
+    name = _str(raw, env_key)
+    if name not in env:
+        raise ConfigError(f"environment variable {name} ({env_key}) is not set")
+    return env[name]
+
+
 def parse(raw: dict, env: dict[str, str] | None = None) -> Config:
     env = os.environ if env is None else env
     known = {
         "host", "port", "user", "password", "password_env", "databases",
         "max_rows", "max_cell_chars", "max_result_bytes", "query_timeout", "login_timeout",
+        "write_user", "write_password", "write_password_env", "max_write_rows",
     }  # fmt: skip
     unknown = sorted(set(raw) - known)
     if unknown:
         raise ConfigError(f"unknown keys: {', '.join(unknown)}")
 
-    if ("password" in raw) == ("password_env" in raw):
-        raise ConfigError("set exactly one of 'password' or 'password_env'")
-    if "password_env" in raw:
-        name = _str(raw, "password_env")
-        if name not in env:
-            raise ConfigError(f"environment variable {name} (password_env) is not set")
-        password = env[name]
-    else:
-        password = _str(raw, "password")
+    password = _password(raw, "password", env)
+    write_user = write_password = None
+    if {"write_user", "write_password", "write_password_env"} & set(raw):
+        write_user = _str(raw, "write_user")
+        write_password = _password(raw, "write_password", env)
 
     databases = raw.get("databases")
     if not isinstance(databases, list) or not databases or not all(isinstance(d, str) and d.strip() for d in databases):
@@ -81,6 +93,9 @@ def parse(raw: dict, env: dict[str, str] | None = None) -> Config:
         max_result_bytes=_int(raw, "max_result_bytes", 100_000, 1_000, 10_000_000),
         query_timeout=_int(raw, "query_timeout", 30, 1, 3600),
         login_timeout=_int(raw, "login_timeout", 10, 1, 300),
+        write_user=write_user,
+        write_password=write_password,
+        max_write_rows=_int(raw, "max_write_rows", 100, 1, 10_000),
     )
 
 
@@ -93,6 +108,6 @@ def load(path: Path) -> Config:
         raw = tomllib.loads(data.decode())
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
         raise ConfigError(f"invalid TOML in {path}: {e}") from e
-    if "password" in raw and path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+    if {"password", "write_password"} & set(raw) and path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
         print(f"warning: {path} holds a password and is readable by others; run chmod 600 on it", file=sys.stderr)
     return parse(raw)

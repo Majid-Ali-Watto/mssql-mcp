@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-mssql-mcp: a read-only MCP server for Microsoft SQL Server, stdio only. Python 3.12+, `mcp` SDK v2 (`MCPServer`),
+mssql-mcp: a read-only by default MCP server for Microsoft SQL Server, stdio only. Python 3.12+, `mcp` SDK v2 (`MCPServer`),
 `pymssql`. See [README.md](README.md) for what it does and how users set it up.
 
 ## Commands
@@ -13,17 +13,21 @@ Run the server: `uv run mssql-mcp --config <file>`.
 ## Layout
 
 `src/mssql_mcp/`: `config.py` (TOML loading and validation), `db.py` (connections, read-only check, catalog
-queries, value conversion), `server.py` (the four MCP tools, the table resources and the two prompts), `__main__.py` (CLI). Tests in `tests/`;
+queries, row changes, value conversion), `settings.py` (which tools are allowed), `ui.py` (the local settings page), `setup.py` (first-time wizard), `server.py` (the MCP tools, the table resources and the two prompts), `__main__.py` (CLI). Tests in `tests/`;
 `tests/ci-setup.sql` is the CI database. CI: `.github/workflows/test.yml` (lint, unit, integration against a
 SQL Server 2022 service container).
 
 ## Rules
 
-- **Read-only is enforced by SQL Server, never by parsing SQL.** `Database.check_read_only` refuses a database
-  where the login holds any permission outside `READ_PERMISSIONS`/`VIEW *`; every call runs with
-  `autocommit=False` and is rolled back in `finally`. Never add a commit, a write tool, or a "trust me" switch.
+- **Read-only is enforced by SQL Server, never by parsing SQL.** `Database.check_permissions` refuses a database
+  where the login holds any permission outside `READ_PERMISSIONS`/`VIEW *`, there or in any other database it can reach; every call runs with
+  `autocommit=False` and is rolled back in `finally`. Never add a commit to the read path or a "trust me" switch.
+- **Row changes are opt-in and separate.** Only `insert_row`, `update_rows` and `delete_rows` commit, only with
+  `write_user` (limited to INSERT/UPDATE/DELETE beyond reading), only when allowed in settings (off by default),
+  within `max_write_rows`. Never give them raw SQL. `read_query` never uses the write login.
 - **No interpolation of user input into SQL.** Catalog queries take values as `%s` parameters; database names
-  are checked against the config allowlist before connecting. `read_query` runs the client's SQL as given,
+  are checked against the config allowlist before connecting; table and column names in row changes are checked
+  against the catalog and quoted with `quote_name`. `read_query` runs the client's SQL as given,
   which is safe only because of the rule above.
 - Catalog queries must work for a `db_datareader`-only login (e.g. `sys.partitions`, not DMVs needing
   VIEW DATABASE STATE). Add an integration test for each new one.

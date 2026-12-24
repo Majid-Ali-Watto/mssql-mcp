@@ -11,3 +11,8 @@ max_cell_chars = 2000   # longer text values are cut
 max_result_bytes = 100000  # JSON size budget per call (1000 to 10000000); rows past it are left out and reported
 query_timeout = 30      # seconds
 login_timeout = 10      # seconds
+
+# Optional: a second login for insert_row, update_rows and delete_rows (also allow them in `mssql-mcp settings`).
+# write_user = "claude_rw"   # db_datareader + db_datawriter only
+# write_password_env = "MSSQL_MCP_WRITE_PASSWORD"
+# max_write_rows = 100       # a call that would change more rows changes nothing

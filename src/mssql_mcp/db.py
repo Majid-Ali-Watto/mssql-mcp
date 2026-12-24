@@ -1,8 +1,10 @@
 """SQL Server access: read-only check, catalog queries and guarded query execution.
 
+Writes (`insert_row`, `update_rows`, `delete_rows`) use a second login and never run SQL from the client.
 Read-only is enforced by SQL Server, not by inspecting the SQL text:
 1. Before a database is first queried, `check_read_only` asks the server which permissions the login has there
-   and refuses the database if any of them can change data or schema.
+   and refuses the database if any of them can change data or schema. The other databases on the server that the
+   login can reach are checked too: SQL can name them (`other.dbo.t`) and commit its own transaction.
 2. Every query runs inside a transaction that is always rolled back.
 """
 
@@ -13,6 +15,7 @@ import decimal
 import json
 import threading
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -25,6 +28,18 @@ from .config import Config
 READ_PERMISSIONS = frozenset({"CONNECT", "SELECT", "SHOWPLAN", "REFERENCES"})
 
 
+# What the current user may do: on the database, then grants on single objects or schemas to the user or its roles.
+PERMISSIONS_SQL = """
+SELECT permission_name COLLATE DATABASE_DEFAULT FROM fn_my_permissions(NULL, 'DATABASE')
+UNION
+SELECT p.permission_name COLLATE DATABASE_DEFAULT
+FROM sys.database_permissions AS p
+JOIN sys.database_principals AS dp ON dp.principal_id = p.grantee_principal_id
+WHERE p.class <> 0 AND p.state IN ('G', 'W')
+  AND (dp.principal_id = DATABASE_PRINCIPAL_ID() OR (dp.type = 'R' AND IS_ROLEMEMBER(dp.name) = 1))
+"""
+
+
 class DbError(Exception):
     """A user-facing error: shown to the MCP client as the tool's error text."""
 
@@ -33,8 +48,17 @@ def is_read_permission(name: str) -> bool:
     return name in READ_PERMISSIONS or name.startswith("VIEW ")
 
 
-def write_permissions(names: set[str]) -> list[str]:
-    return sorted(n for n in names if not is_read_permission(n))
+# The only extra permissions the write login may hold.
+ROW_PERMISSIONS = frozenset({"INSERT", "UPDATE", "DELETE"})
+
+
+def write_permissions(names: set[str], allowed: frozenset[str] = frozenset()) -> list[str]:
+    return sorted(n for n in names if not is_read_permission(n) and n not in allowed)
+
+
+def quote_name(name: str) -> str:
+    """Bracket-quote an identifier; `%` is doubled because pymssql substitutes parameters with `%`."""
+    return "[" + name.replace("]", "]]").replace("%", "%%") + "]"
 
 
 def to_json(value: Any, max_chars: int) -> Any:
@@ -94,17 +118,18 @@ class Database:
     def __init__(self, config: Config) -> None:
         self.config = config
         self._verified: set[str] = set()
+        self._write_verified: set[str] = set()
         self._lock = threading.Lock()
 
-    def _connect(self, database: str) -> pymssql.Connection:
+    def _connect(self, database: str, write: bool = False) -> pymssql.Connection:
         if database not in self.config.databases:
             raise DbError(f"unknown database '{database}'; available: {', '.join(self.config.databases)}")
         try:
             return pymssql.connect(
                 server=self.config.host,
                 port=str(self.config.port),
-                user=self.config.user,
-                password=self.config.password,
+                user=self.config.write_user if write else self.config.user,
+                password=self.config.write_password if write else self.config.password,
                 database=database,
                 login_timeout=self.config.login_timeout,
                 timeout=self.config.query_timeout,
@@ -116,42 +141,58 @@ class Database:
                 f"cannot connect to {database} on {self.config.host}:{self.config.port}: {_message(e)}"
             ) from e
 
-    def check_read_only(self, conn: pymssql.Connection, database: str) -> None:
+    def check_permissions(self, conn: pymssql.Connection, database: str, write: bool = False) -> None:
+        """Refuse a read login that can change anything, or a write login that can do more than change rows."""
+        user = self.config.write_user if write else self.config.user
+        kind = "write" if write else "read-only"
         cur = conn.cursor()
         cur.execute("SELECT IS_SRVROLEMEMBER('sysadmin'), HAS_PERMS_BY_NAME(NULL, NULL, 'CONTROL SERVER')")
         sysadmin, control_server = cur.fetchone()
         if sysadmin == 1 or control_server == 1:
-            raise DbError(f"login '{self.config.user}' is a server administrator; use a read-only login")
-        cur.execute("SELECT permission_name FROM fn_my_permissions(NULL, 'DATABASE')")
-        names = {row[0] for row in cur.fetchall()}
-        # Grants on single objects or schemas to the login's user or any role it belongs to.
-        cur.execute(
-            """
-            SELECT DISTINCT p.permission_name
-            FROM sys.database_permissions AS p
-            JOIN sys.database_principals AS dp ON dp.principal_id = p.grantee_principal_id
-            WHERE p.class <> 0 AND p.state IN ('G', 'W')
-              AND (dp.principal_id = DATABASE_PRINCIPAL_ID() OR (dp.type = 'R' AND IS_ROLEMEMBER(dp.name) = 1))
-            """
-        )
-        names |= {row[0] for row in cur.fetchall()}
-        bad = write_permissions(names)
+            raise DbError(f"login '{user}' is a server administrator; use a {kind} login")
+        cur.execute(PERMISSIONS_SQL)
+        bad = write_permissions({row[0] for row in cur.fetchall()}, ROW_PERMISSIONS if write else frozenset())
+        if bad and write:
+            raise DbError(
+                f"write login '{user}' can do more than change rows in '{database}' ({', '.join(bad)}); "
+                "give it only db_datareader and db_datawriter"
+            )
         if bad:
             raise DbError(
-                f"login '{self.config.user}' can change data in '{database}' ({', '.join(bad)}); "
-                "mssql-mcp only works with a read-only login (e.g. db_datareader only)"
+                f"login '{user}' can change data in '{database}' ({', '.join(bad)}); "
+                "mssql-mcp only reads with a read-only login (e.g. db_datareader only)"
             )
+        if write:
+            return  # the write login never runs the client's SQL
+        cur.execute(
+            "SELECT name FROM sys.databases WHERE database_id > 4 AND name <> DB_NAME() AND HAS_DBACCESS(name) = 1"
+        )
+        for other in [row[0] for row in cur.fetchall()]:
+            cur.execute(f"EXEC [{other.replace(']', ']]')}].sys.sp_executesql N'{PERMISSIONS_SQL.replace("'", "''")}'")
+            if bad := write_permissions({row[0] for row in cur.fetchall()}):
+                raise DbError(
+                    f"login '{user}' can change data in '{other}' on the same server ({', '.join(bad)}), which a "
+                    f"query on '{database}' could reach; use a login that is read-only everywhere"
+                )
+
+    def _verify(self, conn: pymssql.Connection, database: str, write: bool = False) -> None:
+        """Check the login's permissions the first time a database is used."""
+        verified = self._write_verified if write else self._verified
+        with self._lock:
+            if database in verified:
+                return
+        try:
+            self.check_permissions(conn, database, write)
+        except pymssql.Error as e:
+            raise DbError(f"cannot check the login's permissions in {database}: {_message(e)}") from e
+        with self._lock:
+            verified.add(database)
 
     def _run(self, database: str, sql: str, params: tuple = (), max_rows: int | None = None) -> QueryResult:
         limit = max_rows or self.config.max_rows
         conn = self._connect(database)
         try:
-            with self._lock:
-                verified = database in self._verified
-            if not verified:
-                self.check_read_only(conn, database)
-                with self._lock:
-                    self._verified.add(database)
+            self._verify(conn, database)
             cur = conn.cursor()
             try:
                 cur.execute(sql, params or None)
@@ -171,10 +212,7 @@ class Database:
                 return QueryResult(columns, rows, truncated=True, stopped_by="max_rows")
             return QueryResult(columns=columns, rows=rows, truncated=False)
         finally:
-            try:
-                conn.rollback()  # never commit anything
-            finally:
-                conn.close()
+            _rollback_and_close(conn)  # never commit anything
 
     def list_tables(self, database: str) -> QueryResult:
         return self._run(
@@ -193,7 +231,8 @@ class Database:
 
     def describe_table(self, database: str, table: str) -> QueryResult:
         schema, _, name = table.rpartition(".")
-        return self._run(
+        schema = schema or "dbo"
+        result = self._run(
             database,
             """
             SELECT c.COLUMN_NAME AS name,
@@ -212,9 +251,12 @@ class Database:
             WHERE c.TABLE_SCHEMA = %s AND c.TABLE_NAME = %s
             ORDER BY c.ORDINAL_POSITION
             """,
-            (schema or "dbo", name),
+            (schema, name),
             max_rows=10_000,
         )
+        if not result.rows:
+            raise DbError(f"no table or view '{schema}.{name}' in '{database}'; call list_tables for the names")
+        return result
 
     def read_query(self, database: str, sql: str, max_rows: int | None = None) -> QueryResult:
         if not sql.strip():
@@ -222,6 +264,96 @@ class Database:
         if max_rows is not None and not 1 <= max_rows <= self.config.max_rows:
             raise DbError(f"max_rows must be from 1 to {self.config.max_rows}")
         return self._run(database, sql, max_rows=max_rows)
+
+    def insert_row(self, database: str, table: str, values: dict[str, Any]) -> int:
+        def statement(target: str, column: Callable[[str], str]) -> tuple[str, list[Any]]:
+            names = ", ".join(column(c) for c in values)
+            return f"INSERT INTO {target} ({names}) VALUES ({', '.join(['%s'] * len(values))})", list(values.values())
+
+        if not values:
+            raise DbError("values is empty")
+        return self._write(database, table, statement)
+
+    def update_rows(self, database: str, table: str, values: dict[str, Any], where: dict[str, Any]) -> int:
+        def statement(target: str, column: Callable[[str], str]) -> tuple[str, list[Any]]:
+            assignments = ", ".join(f"{column(c)} = %s" for c in values)
+            condition, params = _where(where, column)
+            return f"UPDATE {target} SET {assignments} WHERE {condition}", [*values.values(), *params]
+
+        if not values:
+            raise DbError("values is empty")
+        return self._write(database, table, statement)
+
+    def delete_rows(self, database: str, table: str, where: dict[str, Any]) -> int:
+        def statement(target: str, column: Callable[[str], str]) -> tuple[str, list[Any]]:
+            condition, params = _where(where, column)
+            return f"DELETE FROM {target} WHERE {condition}", params
+
+        return self._write(database, table, statement)
+
+    def _write(self, database: str, table: str, statement: Callable) -> int:
+        """Run one row change as the write login; commit only if it stays within `max_write_rows`."""
+        if not self.config.write_user:
+            raise DbError("no write login: set write_user and write_password_env in the config, then restart")
+        schema, _, name = table.rpartition(".")
+        schema = schema or "dbo"
+        conn = self._connect(database, write=True)
+        try:
+            self._verify(conn, database, write=True)
+            cur = conn.cursor()
+            try:
+                cur.execute(
+                    "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s",
+                    (schema, name),
+                )
+                columns = {row[0] for row in cur.fetchall()}
+                if not columns:
+                    raise DbError(f"no table '{schema}.{name}' in '{database}'")
+
+                def column(c: str) -> str:
+                    if c not in columns:
+                        raise DbError(f"unknown column '{c}'; available: {', '.join(sorted(columns))}")
+                    return quote_name(c)
+
+                sql, params = statement(f"{quote_name(schema)}.{quote_name(name)}", column)
+                cur.execute(f"{sql}; SELECT @@ROWCOUNT", tuple(params))
+                count = None
+                while True:  # the count is the last result set; triggers may return others before it
+                    if cur.description is not None:
+                        count = cur.fetchall()[-1][0]
+                    if not cur.nextset():
+                        break
+            except pymssql.Error as e:
+                raise DbError(_message(e)) from e
+            if count > self.config.max_write_rows:
+                raise DbError(
+                    f"{count} rows would change, more than max_write_rows ({self.config.max_write_rows}); "
+                    "nothing was changed. Narrow 'where'."
+                )
+            try:
+                conn.commit()
+            except pymssql.Error as e:
+                raise DbError(_message(e)) from e
+            return count
+        finally:
+            _rollback_and_close(conn)  # no-op after a commit
+
+
+def _rollback_and_close(conn: pymssql.Connection) -> None:
+    try:
+        conn.rollback()
+    except Exception:  # a query timeout already dropped the connection (so the server rolled back): keep that error
+        pass
+    finally:
+        conn.close()
+
+
+def _where(where: dict[str, Any], column: Callable[[str], str]) -> tuple[str, list[Any]]:
+    """Equality conditions joined with AND; None matches NULL. An empty filter is refused."""
+    if not where:
+        raise DbError("where is empty: name at least one column so the whole table is never changed by accident")
+    parts = [f"{column(c)} IS NULL" if v is None else f"{column(c)} = %s" for c, v in where.items()]
+    return " AND ".join(parts), [v for v in where.values() if v is not None]
 
 
 def _message(e: pymssql.Error) -> str:

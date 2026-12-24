@@ -1,4 +1,4 @@
-"""Command line: `mssql-mcp [--config PATH]` serves MCP over stdio."""
+"""Command line: `mssql-mcp [--config PATH]` serves MCP over stdio; `mssql-mcp settings` opens the settings page."""
 
 from __future__ import annotations
 
@@ -7,14 +7,23 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__
+from . import __version__, setup, ui
 from .config import DEFAULT_PATH, ConfigError, load
 from .db import Database
 from .server import build
+from .settings import settings_path
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="mssql-mcp", description="Read-only MCP server for SQL Server (stdio).")
+    parser = argparse.ArgumentParser(prog="mssql-mcp", description="MCP server for SQL Server (stdio).")
+    parser.add_argument(
+        "command",
+        nargs="?",
+        choices=["serve", "setup", "settings"],
+        default="serve",
+        help="setup: first-time config; settings: tools",
+    )
+    parser.add_argument("--port", type=int, default=0, help="settings page port (default: any free one)")
     parser.add_argument(
         "--config",
         type=Path,
@@ -23,12 +32,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--version", action="version", version=f"mssql-mcp {__version__}")
     args = parser.parse_args(argv)
+    path = args.config.expanduser()
+    if args.command == "setup":
+        return setup.run(path)
     try:
-        config = load(args.config.expanduser())
+        config = load(path)
     except ConfigError as e:
         print(f"mssql-mcp: {e}", file=sys.stderr)
         return 2
-    build(Database(config)).run("stdio")
+    if args.command == "settings":
+        ui.serve(config, settings_path(path), args.port)
+    else:
+        build(Database(config), settings_path(path)).run("stdio")
     return 0
 
 

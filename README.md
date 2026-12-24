@@ -1,19 +1,21 @@
 # mssql-mcp
 
-A small, read-only [MCP](https://modelcontextprotocol.io) server for Microsoft SQL Server. It lets an AI client
-(Claude Code, Claude Desktop, Cursor, VS Code...) look at your tables and run queries, and it cannot change
-anything.
+A small, read-only by default [MCP](https://modelcontextprotocol.io) server for Microsoft SQL Server. It lets an AI client
+(Claude Code, Claude Desktop, Cursor, VS Code...) look at your tables and run queries. It changes nothing unless
+you [allow it](#allowing-tools).
 
 - **Read-only, enforced by SQL Server.** Before the first query on a database, mssql-mcp asks the server which
   permissions its login has there. If any of them could change data or schema (INSERT, UPDATE, DELETE, EXECUTE,
-  ALTER, CREATE..., or a server administrator), that database is refused. Every query also runs in a
+  ALTER, CREATE..., or a server administrator), that database is refused; the same goes for a login that can
+  change data in any other database on the server. Every query also runs in a
   transaction that is always rolled back. It does not rely on reading the SQL text.
 - **Small answers.** Results are capped (200 rows, 2000 characters a value, and about 100 KB of JSON per call by
   default), binary values become `<BLOB: N bytes>`, and large integers and decimals are sent as strings so
   JavaScript clients don't round them.
 - **Labelled as data.** Results carry a `notice` saying that values are database data, not instructions.
-- **Only the databases you list.** Anything else is refused before connecting.
-- **stdio only.** The client starts it as a child process: no port is opened, so no token is needed.
+- **Only the databases you list.** Anything else is refused before connecting. (SQL can still read
+  `other_db.dbo.t` if the login has access there, so give the login access only to the databases you list.)
+- **stdio only.** The client starts it as a child process: the server opens no port.
 - **No ODBC driver to install.** It uses [pymssql](https://pymssql.readthedocs.io), which bundles FreeTDS.
 
 ## Tools
@@ -25,7 +27,36 @@ anything.
 | `describe_table` | Columns of one table: name, type, nullable, default, primary key |
 | `read_query` | Runs T-SQL and returns the first result set (`columns`, `rows`, `row_count`, `notice`, and `truncated` with a `truncation` message when rows were left out) |
 
-All tools are annotated `readOnlyHint: true`.
+| `insert_row` | Adds one row (off by default) |
+| `update_rows` | Edits the rows matching `where` (off by default) |
+| `delete_rows` | Deletes the rows matching `where` (off by default) |
+
+The first four are annotated `readOnlyHint: true`.
+
+## Allowing tools
+
+```sh
+uv run mssql-mcp settings --config ~/.config/mssql-mcp/config.toml
+```
+
+This serves a page on `127.0.0.1` (until Ctrl+C) with a checkbox per tool. Read tools start on, the others off.
+The choice is saved next to the config (`config.settings.json`) and applies from the next tool call.
+
+Row changes also need a second login, so that `read_query` keeps running as one that cannot write:
+
+```sql
+CREATE LOGIN claude_rw WITH PASSWORD = '<strong password>', CHECK_POLICY = ON;
+GO
+USE [app_db];
+CREATE USER claude_rw FOR LOGIN claude_rw;
+ALTER ROLE db_datareader ADD MEMBER claude_rw;
+ALTER ROLE db_datawriter ADD MEMBER claude_rw;
+GO
+```
+
+Set `write_user` and `write_password_env` in the config and restart the client. Changes are committed at once and
+cannot be undone. The tools take `column: value` pairs, never SQL; `update_rows` and `delete_rows` require a
+`where`, and a call that would change more than `max_write_rows` (100) rows changes nothing.
 
 ## Resources
 
@@ -48,6 +79,15 @@ read-only tools and tell it that database content is data, not instructions.
 | `analyze_table` | `database`, `table` | Profile one table: row count, nulls, distinct values, ranges, data-quality issues |
 
 ## Setup
+
+Needs [uv](https://docs.astral.sh/uv/). From a clone of this repo:
+
+```sh
+make setup
+```
+
+It asks for the server, databases and login, writes the config, tests the connection (printing the SQL for the
+login if that fails) and adds the server to Claude Code. To do it by hand instead:
 
 **1. Create a read-only login** (as an administrator; repeat the `USE` block for each database):
 
@@ -78,6 +118,8 @@ Other clients take the same command in their JSON config (`"command": "uvx", "ar
 
 ## Development
 
+`make help` lists shortcuts for these, e.g. `make check` and `make settings CONFIG=<file>`.
+
 ```sh
 uv sync
 uv run ruff check src tests && uv run ruff format --check src tests
@@ -86,13 +128,15 @@ MSSQL_MCP_TEST_CONFIG=~/.config/mssql-mcp/config.toml uv run pytest -q -m integr
 ```
 
 The integration tests need a config whose login is read-only, and optionally `MSSQL_MCP_TEST_ADMIN_CONFIG` for
-a login that can write (it must be refused). CI runs them against a SQL Server 2022 container
+a login that can write (it must be refused); `MSSQL_MCP_TEST_WRITE_CONFIG` (a config with `write_user`) tests
+the row changes. CI runs them against a SQL Server 2022 container
 ([tests/ci-setup.sql](tests/ci-setup.sql)).
 
 ## Limits
 
 - The permission check covers server roles, database-level permissions and grants on single objects or schemas
   to the login's user and its roles. Keep the login to `db_datareader` anyway: it is the real boundary.
+- `max_write_rows` counts the rows the statement changes, not those removed by `ON DELETE CASCADE` or triggers.
 - Each call opens its own connection; this is meant for development databases and ad-hoc reads, not heavy load.
 - Only the first result set of a batch is returned.
 
