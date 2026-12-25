@@ -1,3 +1,4 @@
+import shlex
 import stat
 
 from mssql_mcp import setup
@@ -21,6 +22,13 @@ def test_writes_a_private_config(monkeypatch, tmp_path):
     assert (config.host, config.port, config.user, config.password) == ("localhost", 1433, "claude_ro", "p\"w\\d'")
     assert config.databases == ("a", "b")
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_the_printed_command_can_be_pasted(monkeypatch, tmp_path, capsys):
+    answer(monkeypatch, "", "", "a", "")
+    path = tmp_path / "my config.toml"
+    assert setup.run(path) == 0
+    assert shlex.split(capsys.readouterr().out.splitlines()[-1])[-1] == str(path)
 
 
 def test_bad_answers_write_nothing(monkeypatch, tmp_path):

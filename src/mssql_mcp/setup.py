@@ -5,6 +5,7 @@ from __future__ import annotations
 import getpass
 import json
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -88,5 +89,5 @@ def run(path: Path) -> int:
             print("Done. Restart Claude Code and ask it to list the databases.")
             return 0
         return 1
-    print(f"Add this server to your MCP client:\n  {' '.join(server_command(path))}")
+    print(f"Add this server to your MCP client:\n  {shlex.join(server_command(path))}")
     return 0

@@ -39,6 +39,11 @@ def test_catalog_and_query(db):
     assert r.rows == [[1], [2]] and r.truncated
 
 
+def test_percent_signs_in_a_query_stay_as_they_are(db):
+    sql = "SELECT '%s %d', CASE WHEN 'blacksmith' LIKE '%smith%' THEN 1 ELSE 0 END"
+    assert db.read_query(db.config.databases[0], sql).rows == [["%s %d", 1]]
+
+
 def test_writes_are_refused_by_the_server(db):
     name = db.config.databases[0]
     schema, table = db.list_tables(name).rows[0][:2]
@@ -103,6 +108,17 @@ def test_row_changes():
         for i in (100, 101):
             db.delete_rows(name, "dbo.people", {"id": i})
     assert names() == []
+
+
+def test_row_changes_with_odd_names_and_a_trigger_that_returns_no_rows():
+    db = _db("MSSQL_MCP_TEST_WRITE_CONFIG")
+    name, table = db.config.databases[0], "dbo.row odd %s]name"
+    try:
+        assert db.insert_row(name, table, {"id": 1, "50% [x]": "a%s", "%d": None}) == 1
+        assert db.update_rows(name, table, {"%d": "b"}, {"%d": None, "50% [x]": "a%s", "id": 1}) == 1
+        assert db.read_query(name, "SELECT * FROM dbo.[row odd %s]]name]").rows == [[1, "a%s", "b"]]
+    finally:
+        assert db.delete_rows(name, table, {"id": 1}) == 1
 
 
 def test_row_cap_rolls_back():

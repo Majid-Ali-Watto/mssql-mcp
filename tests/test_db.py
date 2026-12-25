@@ -61,7 +61,9 @@ def test_write_login_may_only_change_rows():
 
 
 def test_identifiers_are_quoted():
-    assert quote_name("a]b%s") == "[a]]b%%s]"
+    assert quote_name("a]b%s") == "[a]]b%s]"
+    with pytest.raises(DbError, match="looks like a query parameter"):
+        quote_name("a%(p0)s")
 
 
 def test_unknown_database_is_refused_before_connecting():
@@ -123,6 +125,15 @@ def test_within_budget_keeps_rows_in_order():
     assert kept == rows and not dropped
     kept, dropped = within_budget(["v"], rows, 30)
     assert kept == rows[:1] and dropped
+
+
+def test_a_query_is_sent_without_parameters(make_db, monkeypatch):
+    db, conn = make_db(["n"], [[1]])
+    calls = []
+    monkeypatch.setattr(type(conn.cursor()), "execute", lambda self, *args: calls.append(args))
+    sql = "SELECT 1 WHERE 'smith' LIKE '%smi%'"
+    db.read_query("a", sql)
+    assert calls == [(sql,)]  # pymssql would put even a None in place of the %s
 
 
 def test_a_failed_rollback_does_not_hide_the_query_error(make_db, monkeypatch):

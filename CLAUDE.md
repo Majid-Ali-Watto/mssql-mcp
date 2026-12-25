@@ -25,7 +25,7 @@ SQL Server 2022 service container).
 - **Row changes are opt-in and separate.** Only `insert_row`, `update_rows` and `delete_rows` commit, only with
   `write_user` (limited to INSERT/UPDATE/DELETE beyond reading), only when allowed in settings (off by default),
   within `max_write_rows`. Never give them raw SQL. `read_query` never uses the write login.
-- **No interpolation of user input into SQL.** Catalog queries take values as `%s` parameters; database names
+- **No interpolation of user input into SQL.** Catalog queries take values as `%s` parameters, row changes as `%(p0)s`; database names
   are checked against the config allowlist before connecting; table and column names in row changes are checked
   against the catalog and quoted with `quote_name`. `read_query` runs the client's SQL as given,
   which is safe only because of the rule above.

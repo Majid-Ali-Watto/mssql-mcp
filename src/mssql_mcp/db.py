@@ -57,8 +57,10 @@ def write_permissions(names: set[str], allowed: frozenset[str] = frozenset()) ->
 
 
 def quote_name(name: str) -> str:
-    """Bracket-quote an identifier; `%` is doubled because pymssql substitutes parameters with `%`."""
-    return "[" + name.replace("]", "]]").replace("%", "%%") + "]"
+    """Bracket-quote an identifier for a statement whose parameters are `%(p0)s`: any other `%` stays as it is."""
+    if "%(" in name:
+        raise DbError(f"cannot change '{name}': its name looks like a query parameter")
+    return "[" + name.replace("]", "]]") + "]"
 
 
 def to_json(value: Any, max_chars: int) -> Any:
@@ -195,7 +197,9 @@ class Database:
             self._verify(conn, database)
             cur = conn.cursor()
             try:
-                cur.execute(sql, params or None)
+                # No params argument at all without parameters: given None, pymssql replaces a %s or %d in the
+                # client's SQL (LIKE '%smith%') with NULL.
+                cur.execute(sql, *([params] if params else []))
                 while cur.description is None and cur.nextset():
                     pass
                 if cur.description is None:
@@ -268,7 +272,7 @@ class Database:
     def insert_row(self, database: str, table: str, values: dict[str, Any]) -> int:
         def statement(target: str, column: Callable[[str], str]) -> tuple[str, list[Any]]:
             names = ", ".join(column(c) for c in values)
-            return f"INSERT INTO {target} ({names}) VALUES ({', '.join(['%s'] * len(values))})", list(values.values())
+            return f"INSERT INTO {target} ({names}) VALUES ({_marks(len(values))})", list(values.values())
 
         if not values:
             raise DbError("values is empty")
@@ -276,8 +280,8 @@ class Database:
 
     def update_rows(self, database: str, table: str, values: dict[str, Any], where: dict[str, Any]) -> int:
         def statement(target: str, column: Callable[[str], str]) -> tuple[str, list[Any]]:
-            assignments = ", ".join(f"{column(c)} = %s" for c in values)
-            condition, params = _where(where, column)
+            assignments = ", ".join(f"{column(c)} = %(p{i})s" for i, c in enumerate(values))
+            condition, params = _where(where, column, len(values))
             return f"UPDATE {target} SET {assignments} WHERE {condition}", [*values.values(), *params]
 
         if not values:
@@ -316,13 +320,14 @@ class Database:
                     return quote_name(c)
 
                 sql, params = statement(f"{quote_name(schema)}.{quote_name(name)}", column)
-                cur.execute(f"{sql}; SELECT @@ROWCOUNT", tuple(params))
-                count = None
-                while True:  # the count is the last result set; triggers may return others before it
+                cur.execute(f"{sql}; SELECT @@ROWCOUNT", {f"p{i}": v for i, v in enumerate(params)})
+                rows = []
+                while True:  # the count is the last result set; triggers may return others before it, also empty ones
                     if cur.description is not None:
-                        count = cur.fetchall()[-1][0]
+                        rows = cur.fetchall()
                     if not cur.nextset():
                         break
+                count = rows[-1][0]
             except pymssql.Error as e:
                 raise DbError(_message(e)) from e
             if count > self.config.max_write_rows:
@@ -348,12 +353,19 @@ def _rollback_and_close(conn: pymssql.Connection) -> None:
         conn.close()
 
 
-def _where(where: dict[str, Any], column: Callable[[str], str]) -> tuple[str, list[Any]]:
-    """Equality conditions joined with AND; None matches NULL. An empty filter is refused."""
+def _marks(count: int) -> str:
+    return ", ".join(f"%(p{i})s" for i in range(count))
+
+
+def _where(where: dict[str, Any], column: Callable[[str], str], first: int = 0) -> tuple[str, list[Any]]:
+    """Equality conditions joined with AND; None matches NULL. An empty filter is refused. `first`: the number of
+    the first parameter."""
     if not where:
         raise DbError("where is empty: name at least one column so the whole table is never changed by accident")
-    parts = [f"{column(c)} IS NULL" if v is None else f"{column(c)} = %s" for c, v in where.items()]
-    return " AND ".join(parts), [v for v in where.values() if v is not None]
+    params = [v for v in where.values() if v is not None]
+    marks = iter(range(first, first + len(params)))
+    parts = [f"{column(c)} IS NULL" if v is None else f"{column(c)} = %(p{next(marks)})s" for c, v in where.items()]
+    return " AND ".join(parts), params
 
 
 def _message(e: pymssql.Error) -> str:
