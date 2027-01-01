@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_PATH = Path.home() / ".config" / "mssql-mcp" / "config.toml"
+ENCRYPTION = ("require", "request", "off")
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1", ".", "(local)")
 
 
 class ConfigError(Exception):
@@ -31,6 +33,8 @@ class Config:
     write_user: str | None = None
     write_password: str | None = None
     max_write_rows: int = 100
+    encryption: str = "require"
+    query_log: bool = True
 
 
 def _int(raw: dict, key: str, default: int, low: int, high: int) -> int:
@@ -59,12 +63,22 @@ def _password(raw: dict, key: str, env: dict[str, str]) -> str:
     return env[name]
 
 
+def _encryption(raw: dict, host: str) -> str:
+    """The password and the rows never cross a network in clear text, unless the config says so."""
+    local = host.split("\\")[0].strip().lower() in LOCAL_HOSTS
+    value = raw.get("encryption", "request" if local else "require")
+    if value not in ENCRYPTION:
+        raise ConfigError(f"'encryption' must be one of {', '.join(ENCRYPTION)}")
+    return value
+
+
 def parse(raw: dict, env: dict[str, str] | None = None) -> Config:
     env = os.environ if env is None else env
     known = {
         "host", "port", "user", "password", "password_env", "databases",
         "max_rows", "max_cell_chars", "max_result_bytes", "query_timeout", "login_timeout",
         "write_user", "write_password", "write_password_env", "max_write_rows",
+        "encryption", "query_log",
     }  # fmt: skip
     unknown = sorted(set(raw) - known)
     if unknown:
@@ -82,8 +96,13 @@ def parse(raw: dict, env: dict[str, str] | None = None) -> Config:
     if len(set(databases)) != len(databases):
         raise ConfigError("'databases' has duplicates")
 
+    host = _str(raw, "host")
+    query_log = raw.get("query_log", True)
+    if not isinstance(query_log, bool):
+        raise ConfigError("'query_log' must be true or false")
+
     return Config(
-        host=_str(raw, "host"),
+        host=host,
         port=_int(raw, "port", 1433, 1, 65535),
         user=_str(raw, "user"),
         password=password,
@@ -96,6 +115,8 @@ def parse(raw: dict, env: dict[str, str] | None = None) -> Config:
         write_user=write_user,
         write_password=write_password,
         max_write_rows=_int(raw, "max_write_rows", 100, 1, 10_000),
+        encryption=_encryption(raw, host),
+        query_log=query_log,
     )
 
 

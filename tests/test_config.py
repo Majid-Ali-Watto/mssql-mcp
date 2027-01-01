@@ -60,3 +60,24 @@ def test_load_errors_and_permission_warning(tmp_path: Path, capsys):
     os.chmod(good, 0o600)
     load(good)
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    ("host", "raw", "expected"),
+    [
+        ("db.example", {}, "require"),
+        ("localhost", {}, "request"),
+        ("LOCALHOST\\SQLEXPRESS", {}, "request"),
+        ("localhost.example", {}, "require"),
+        ("db.example", {"encryption": "off"}, "off"),
+    ],
+)
+def test_connections_off_this_machine_are_encrypted(host, raw, expected):
+    assert parse(BASE | {"host": host} | raw).encryption == expected
+
+
+def test_invalid_encryption_and_query_log():
+    with pytest.raises(ConfigError, match="'encryption' must be one of"):
+        parse(BASE | {"encryption": "yes"})
+    with pytest.raises(ConfigError, match="'query_log' must be true or false"):
+        parse(BASE | {"query_log": "no"})

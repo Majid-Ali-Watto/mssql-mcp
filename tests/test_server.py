@@ -1,3 +1,6 @@
+import json
+import stat
+
 import anyio
 import pytest
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
@@ -5,6 +8,7 @@ from mcp.shared.exceptions import MCPError
 
 from mssql_mcp.config import parse
 from mssql_mcp.db import Database
+from mssql_mcp.query_log import MAX_BYTES, QueryLog, log_path
 from mssql_mcp.server import DATA_NOTICE, _result, build
 from mssql_mcp.settings import TOOLS, save
 
@@ -128,3 +132,39 @@ def test_prompts_are_read_only_and_check_the_database(server):
 
     with pytest.raises(MCPError, match="unknown database 'zzz'"):
         anyio.run(server.get_prompt, "explore_database", {"database": "zzz"})
+
+
+def test_calls_are_logged_without_row_values(make_db, tmp_path):
+    db, _ = make_db(["name"], [["secret-row"]])
+    path = log_path(tmp_path / "config.toml")
+    settings = tmp_path / "s.json"
+    save(settings, set(TOOLS))
+    server = build(db, settings, QueryLog(path))
+
+    anyio.run(server.call_tool, "read_query", {"database": "a", "sql": "SELECT name FROM t"})
+    anyio.run(server.read_resource, "mssql://a/tables")
+    values = {"name": "secret-value"}
+    with pytest.raises(ToolError, match="no write login"):
+        anyio.run(server.call_tool, "insert_row", {"database": "a", "table": "t", "values": values})
+
+    text = path.read_text()
+    first, second, third = [json.loads(line) for line in text.splitlines()]
+    assert (first["tool"], first["database"], first["sql"]) == ("read_query", "a", "SELECT name FROM t")
+    assert (first["ok"], first["rows"]) == (True, 1)
+    assert second["tool"] == "list_tables"
+    assert (third["table"], third["columns"], third["ok"]) == ("t", ["name"], False)
+    assert "secret" not in text
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_log_is_capped_and_never_stops_a_call(make_db, tmp_path, capsys):
+    path = tmp_path / "c.queries.jsonl"
+    path.write_text("x" * (MAX_BYTES + 1))
+    QueryLog(path).add(tool="list_tables")
+    assert path.stat().st_size < 200
+    assert (tmp_path / "c.queries.old.jsonl").stat().st_size == MAX_BYTES + 1
+
+    db, _ = make_db(["n"], [[1]])
+    server = build(db, log=QueryLog(tmp_path / "missing" / "log"))
+    anyio.run(server.call_tool, "read_query", {"database": "a", "sql": "SELECT 1"})
+    assert "cannot write the query log" in capsys.readouterr().err

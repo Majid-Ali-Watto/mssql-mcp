@@ -137,6 +137,7 @@ class Database:
                 timeout=self.config.query_timeout,
                 autocommit=False,
                 appname="mssql-mcp",
+                encryption=self.config.encryption,
             )
         except pymssql.Error as e:
             raise DbError(

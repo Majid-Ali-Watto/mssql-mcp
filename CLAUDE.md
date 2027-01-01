@@ -13,7 +13,7 @@ Run the server: `uv run mssql-mcp --config <file>`.
 ## Layout
 
 `src/mssql_mcp/`: `config.py` (TOML loading and validation), `db.py` (connections, read-only check, catalog
-queries, row changes, value conversion), `settings.py` (which tools are allowed), `ui.py` (the local settings page), `setup.py` (first-time wizard), `server.py` (the MCP tools, the table resources and the two prompts), `__main__.py` (CLI). Tests in `tests/`;
+queries, row changes, value conversion), `settings.py` (which tools are allowed), `query_log.py` (one JSON line per call, never row values), `ui.py` (the local settings page), `setup.py` (first-time wizard), `server.py` (the MCP tools, the table resources and the two prompts), `__main__.py` (CLI). Tests in `tests/`;
 `tests/ci-setup.sql` is the CI database. CI: `.github/workflows/test.yml` (lint, unit, integration against a
 SQL Server 2022 service container).
 

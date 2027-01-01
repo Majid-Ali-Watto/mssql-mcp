@@ -58,6 +58,12 @@ Set `write_user` and `write_password_env` in the config and restart the client. 
 cannot be undone. The tools take `column: value` pairs, never SQL; `update_rows` and `delete_rows` require a
 `where`, and a call that would change more than `max_write_rows` (100) rows changes nothing.
 
+## Query log
+
+Each call is added to `config.queries.jsonl` next to the config (readable by you only): time, tool, database, the SQL
+or the table and column names, and the row count. Row values are not logged, but values written in the SQL itself are.
+Past 5 MB it is moved to `config.queries.old.jsonl`. Turn it off with `query_log = false`.
+
 ## Resources
 
 Context your MCP client can attach itself (in Claude Code: `@` and pick the server's resource), with the same data
@@ -102,6 +108,9 @@ GO
 
 **2. Write the config** from [config.example.toml](config.example.toml) to `~/.config/mssql-mcp/config.toml`
 and `chmod 600` it. Use `password_env` to keep the password out of the file.
+
+Connections to any host but localhost are encrypted, or refused if the server can't (`encryption`, default `require`).
+The server's certificate is not checked, so this stops listening in, not someone posing as the server.
 
 **3. Add it to your client.** Needs [uv](https://docs.astral.sh/uv/) and Python 3.12+.
 

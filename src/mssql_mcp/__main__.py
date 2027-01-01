@@ -10,6 +10,7 @@ from pathlib import Path
 from . import __version__, setup, ui
 from .config import DEFAULT_PATH, ConfigError, load
 from .db import Database
+from .query_log import QueryLog, log_path
 from .server import build
 from .settings import settings_path
 
@@ -43,7 +44,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "settings":
         ui.serve(config, settings_path(path), args.port)
     else:
-        build(Database(config), settings_path(path)).run("stdio")
+        log = QueryLog(log_path(path)) if config.query_log else None
+        build(Database(config), settings_path(path), log).run("stdio")
     return 0
 
 
